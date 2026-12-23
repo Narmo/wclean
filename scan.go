@@ -26,7 +26,7 @@ type scanResult struct {
 	Warnings []string
 }
 
-var libraryFolders = []string{"Caches", "Preferences", "Application Support", "Saved Application State", "Application Support/JetBrains", "Application Support/Google"}
+var libraryFolders = []string{"Caches", "Preferences", "Application Support", "Saved Application State", "LaunchAgents", "Application Support/JetBrains", "Application Support/Google"}
 
 // Two-component IDs are accepted only behind a TLD-like first label, which
 // keeps org.example apart from krita.log or default.store.
@@ -122,16 +122,31 @@ func scanLibrary(ctx context.Context, home string, installed appInventory) scanR
 					continue
 				}
 				kind, reason = "Leftover", "Older IDE data; newer folder: "+newer+". No scanned IDE metadata references this folder. Custom paths or unscanned IDEs may still use it; includes settings, plugins, and scratches."
+			} else if folder == "LaunchAgents" {
+				if installed.Incomplete || systemDomain(id) {
+					continue
+				}
+				program := missingProgram(ctx, filepath.Join(root, name))
+				if program == "" {
+					continue
+				}
+				kind, reason = "Leftover", "Login agent; macOS starts it at login, but its program no longer exists: "+program+". Reinstalling or repairing its app may bring the program back."
 			} else if folder != "Caches" {
 				if installed.Incomplete || systemDomain(id) || installed.IDs[id] || ownedByInstalled(installed, id) {
 					continue
 				}
 				owner, vouched := tokens[id]
+				helper := ""
+				if folder == "Application Support" {
+					helper = orphanHelper(ctx, filepath.Join(root, name), installed)
+				}
 				switch {
 				case bundleID.MatchString(id):
 					kind, reason = "Leftover", "No matching bundle ID in the scanned app locations. This is a candidate, not proof: helpers, shared data, or apps elsewhere may own it."
 				case vouched:
 					kind, reason = "Leftover", "Named after "+owner+", a bundle ID with no installed app. This is a candidate, not proof: shared data or an app elsewhere may own it."
+				case helper != "":
+					kind, reason = "Leftover", "Contains the helper app "+helper+", possibly a login item, but no app from its vendor is installed. This is a candidate, not proof: the helper may work on its own, or an app elsewhere may own it."
 				default:
 					continue
 				}
@@ -158,6 +173,55 @@ func scanLibrary(ctx context.Context, home string, installed appInventory) scanR
 	result.scanStorage(ctx, home)
 	result.sort()
 	return result
+}
+
+// missingProgram returns the absolute program a launchd agent starts when that
+// file is gone. An unmounted volume or an unreadable path is not evidence.
+func missingProgram(ctx context.Context, path string) string {
+	if filepath.Ext(path) != ".plist" {
+		return ""
+	}
+	program := plistValue(ctx, path, "Program", "string")
+	if program == "" {
+		program = plistValue(ctx, path, "ProgramArguments.0", "string")
+	}
+	if !filepath.IsAbs(program) || strings.HasPrefix(program, "/Volumes/") {
+		return ""
+	}
+	if _, err := os.Stat(program); !os.IsNotExist(err) {
+		return ""
+	}
+	return program
+}
+
+// Apps such as Figma unpack a login helper into their human-named support
+// folder, where it outlives them. orphanHelper returns the bundle ID of such a
+// helper unless any app from the same vendor (com.figma) is still installed.
+func orphanHelper(ctx context.Context, dir string, installed appInventory) string {
+	helper := ""
+	// An unreadable folder yields no evidence.
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".app") {
+			continue
+		}
+		plist, err := bundlePlist(filepath.Join(dir, entry.Name()))
+		if err != nil || plist == "" {
+			return ""
+		}
+		id := strings.ToLower(plistValue(ctx, plist, "CFBundleIdentifier", "string"))
+		if !bundleID.MatchString(id) || systemDomain(id) {
+			return ""
+		}
+		vendor := strings.Join(strings.Split(id, ".")[:2], ".")
+		for other := range installed.IDs {
+			if other == vendor || strings.HasPrefix(other, vendor+".") {
+				return ""
+			}
+		}
+		helper = id
+	}
+	return helper
 }
 
 // Any framework, installer, or JVM can write a preference domain, so most stale
@@ -204,7 +268,8 @@ func leftoverTokens(home string, installed appInventory) map[string]string {
 	}
 	tokens := map[string]string{}
 	for _, folder := range libraryFolders {
-		if folder == "Caches" || ideFolder(folder) {
+		// An agent's label says nothing about whether its app is installed.
+		if folder == "Caches" || folder == "LaunchAgents" || ideFolder(folder) {
 			continue
 		}
 		// A folder that cannot be read yields no evidence, and the scan warns about it.

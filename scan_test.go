@@ -11,6 +11,58 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestLoginLeftovers(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	library := filepath.Join(home, "Library")
+	plist := func(relative, body string) {
+		t.Helper()
+		writeTestFile(t, filepath.Join(library, relative), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>`+body+`</dict></plist>`)
+	}
+	arguments := func(program string) string {
+		return "<key>ProgramArguments</key><array><string>" + program + "</string><string>--flag</string></array>"
+	}
+	gone := filepath.Join(home, "Gone.app/helper")
+	plist("LaunchAgents/com.example.gone.plist", arguments(gone))
+	plist("LaunchAgents/com.example.program.plist", "<key>Program</key><string>"+gone+"</string>"+arguments("/bin/sh"))
+	plist("LaunchAgents/com.example.works.plist", arguments("/bin/sh"))
+	plist("LaunchAgents/com.example.relative.plist", arguments("open"))
+	plist("LaunchAgents/com.example.unmounted.plist", arguments("/Volumes/wclean-unmounted/helper"))
+	plist("LaunchAgents/com.example.empty.plist", "")
+	plist("LaunchAgents/com.apple.example.plist", arguments(gone))
+	// A working agent must not vouch for a folder sharing its name.
+	writeTestFile(t, filepath.Join(library, "Application Support/works/data"), "keep")
+	plist("Application Support/Figma/FigmaAgent.app/Contents/Info.plist", "<key>CFBundleIdentifier</key><string>com.figma.agent</string>")
+
+	check := func(installed appInventory, want ...string) {
+		t.Helper()
+		result := scanLibrary(context.Background(), home, installed)
+		got := map[string]bool{}
+		for _, f := range result.Items {
+			if f.Kind != "Leftover" {
+				t.Fatalf("unexpected category: %+v", f)
+			}
+			if err := validateFinding(home, f); err != nil {
+				t.Fatal(err)
+			}
+			got[filepath.Base(f.Path)] = true
+		}
+		for _, name := range want {
+			if !got[name] {
+				t.Fatalf("missing %s: %v", name, got)
+			}
+		}
+		if len(got) != len(want) || len(result.Warnings) != 0 {
+			t.Fatalf("got %v, want %v, warnings %v", got, want, result.Warnings)
+		}
+	}
+	check(appInventory{}, "com.example.gone.plist", "com.example.program.plist", "Figma")
+	check(appInventory{IDs: map[string]bool{"com.figma.desktop": true}}, "com.example.gone.plist", "com.example.program.plist")
+	check(appInventory{Incomplete: true})
+}
+
 func TestWclean(t *testing.T) {
 	home := t.TempDir()
 	// macOS temp directories may themselves be reached through /var symlinks.
