@@ -60,6 +60,18 @@ func ownedByInstalled(installed appInventory, id string) bool {
 	return false
 }
 
+// Vendors reuse data across apps and rename bundle IDs, so weak evidence such as
+// a folder's name counts only when nothing under the same com.vendor remains.
+func vendorInstalled(installed appInventory, id string) bool {
+	vendor := strings.Join(strings.Split(id, ".")[:2], ".")
+	for other := range installed.IDs {
+		if other == vendor || strings.HasPrefix(other, vendor+".") {
+			return true
+		}
+	}
+	return false
+}
+
 func scan(ctx context.Context, home string, roots []string) scanResult {
 	installed := inventory(ctx, roots)
 	result := scanLibrary(ctx, home, installed)
@@ -210,14 +222,8 @@ func orphanHelper(ctx context.Context, dir string, installed appInventory) strin
 			return ""
 		}
 		id := strings.ToLower(plistValue(ctx, plist, "CFBundleIdentifier", "string"))
-		if !bundleID.MatchString(id) || systemDomain(id) {
+		if !bundleID.MatchString(id) || systemDomain(id) || vendorInstalled(installed, id) {
 			return ""
-		}
-		vendor := strings.Join(strings.Split(id, ".")[:2], ".")
-		for other := range installed.IDs {
-			if other == vendor || strings.HasPrefix(other, vendor+".") {
-				return ""
-			}
 		}
 		helper = id
 	}
@@ -277,7 +283,7 @@ func leftoverTokens(home string, installed appInventory) map[string]string {
 		for _, entry := range entries {
 			id := libraryID(entry.Name())
 			parts := strings.Split(id, ".")
-			if len(parts) > 3 || !bundleID.MatchString(id) || systemDomain(id) || installed.IDs[id] || ownedByInstalled(installed, id) {
+			if len(parts) > 3 || !bundleID.MatchString(id) || systemDomain(id) || vendorInstalled(installed, id) {
 				continue
 			}
 			// ponytail: exact name match only; suffixed siblings like <name>rc need a boundary rule that does not also catch unrelated folders.

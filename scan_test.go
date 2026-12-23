@@ -63,6 +63,23 @@ func TestLoginLeftovers(t *testing.T) {
 	check(appInventory{Incomplete: true})
 }
 
+// Viber (com.viber.osx) keeps its data in ViberPC and a com.viber.ViberPC
+// preference domain, so another ID from an installed vendor proves nothing.
+func TestInstalledVendorKeepsNamedFolder(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(home, "Library/Preferences/com.viber.ViberPC.plist"), "1")
+	writeTestFile(t, filepath.Join(home, "Library/Application Support/ViberPC/data"), "12")
+	if result := scanLibrary(context.Background(), home, appInventory{IDs: map[string]bool{"com.viber.osx": true}}); len(result.Items) != 0 {
+		t.Fatalf("data of an installed vendor reported: %+v", result.Items)
+	}
+	if result := scanLibrary(context.Background(), home, appInventory{}); len(result.Items) != 2 {
+		t.Fatalf("data of a removed vendor missed: %+v", result.Items)
+	}
+}
+
 func TestWclean(t *testing.T) {
 	home := t.TempDir()
 	// macOS temp directories may themselves be reached through /var symlinks.
